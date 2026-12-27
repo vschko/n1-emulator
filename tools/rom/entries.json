@@ -1,0 +1,367 @@
+{
+ "comment": "__ROM_DT veneers (aciw 27.2b3, FWSG file_off 0x87000) -> UMAC ROM entry points",
+ "veneers": [
+  {
+   "veneer_va": 1637888,
+   "kind": "B.W",
+   "target": 6291636
+  },
+  {
+   "veneer_va": 1637892,
+   "kind": "B.W",
+   "target": 6291456
+  },
+  {
+   "veneer_va": 1637896,
+   "kind": "B.W",
+   "target": 6291488
+  },
+  {
+   "veneer_va": 1637900,
+   "kind": "B.W",
+   "target": 6291852
+  },
+  {
+   "veneer_va": 1637912,
+   "kind": "B.W",
+   "target": 6292410
+  },
+  {
+   "veneer_va": 1637916,
+   "kind": "B.W",
+   "target": 6292656
+  },
+  {
+   "veneer_va": 1637920,
+   "kind": "B.W",
+   "target": 6292176
+  },
+  {
+   "veneer_va": 1637924,
+   "kind": "B.W",
+   "target": 6292576
+  },
+  {
+   "veneer_va": 1637928,
+   "kind": "B.W",
+   "target": 6292548
+  },
+  {
+   "veneer_va": 1637932,
+   "kind": "B.W",
+   "target": 6292472
+  },
+  {
+   "veneer_va": 1637936,
+   "kind": "B.W",
+   "target": 6292430
+  },
+  {
+   "veneer_va": 1637940,
+   "kind": "B.W",
+   "target": 6292380
+  },
+  {
+   "veneer_va": 1637944,
+   "kind": "B.W",
+   "target": 6292312
+  },
+  {
+   "veneer_va": 1637948,
+   "kind": "B.W",
+   "target": 6292244
+  },
+  {
+   "veneer_va": 1637952,
+   "kind": "B.W",
+   "target": 6292354
+  },
+  {
+   "veneer_va": 1637956,
+   "kind": "B.W",
+   "target": 6292368
+  },
+  {
+   "veneer_va": 1637960,
+   "kind": "B.W",
+   "target": 6292518
+  },
+  {
+   "veneer_va": 1637964,
+   "kind": "B.W",
+   "target": 6292490
+  },
+  {
+   "veneer_va": 1637968,
+   "kind": "B.W",
+   "target": 6292148
+  },
+  {
+   "veneer_va": 1637972,
+   "kind": "B.W",
+   "target": 6291960
+  },
+  {
+   "veneer_va": 1637976,
+   "kind": "B.W",
+   "target": 6291856
+  },
+  {
+   "veneer_va": 1637980,
+   "kind": "B.W",
+   "target": 6292860
+  },
+  {
+   "veneer_va": 1637984,
+   "kind": "B.W",
+   "target": 6293326
+  },
+  {
+   "veneer_va": 1637988,
+   "kind": "B.W",
+   "target": 6293288
+  },
+  {
+   "veneer_va": 1637992,
+   "kind": "B.W",
+   "target": 6293364
+  },
+  {
+   "veneer_va": 1637996,
+   "kind": "B.W",
+   "target": 6293306
+  },
+  {
+   "veneer_va": 1638000,
+   "kind": "B.W",
+   "target": 6293414
+  },
+  {
+   "veneer_va": 1638004,
+   "kind": "B.W",
+   "target": 6293384
+  },
+  {
+   "veneer_va": 1638008,
+   "kind": "B.W",
+   "target": 6293344
+  },
+  {
+   "veneer_va": 1638012,
+   "kind": "B.W",
+   "target": 6293090
+  },
+  {
+   "veneer_va": 1638016,
+   "kind": "B.W",
+   "target": 6293276
+  },
+  {
+   "veneer_va": 1638020,
+   "kind": "B.W",
+   "target": 6293282
+  },
+  {
+   "veneer_va": 1638024,
+   "kind": "B.W",
+   "target": 6293404
+  },
+  {
+   "veneer_va": 1638028,
+   "kind": "B.W",
+   "target": 6292876
+  },
+  {
+   "veneer_va": 1638032,
+   "kind": "B.W",
+   "target": 6293458
+  },
+  {
+   "veneer_va": 1638036,
+   "kind": "B.W",
+   "target": 6293526
+  },
+  {
+   "veneer_va": 1638040,
+   "kind": "B.W",
+   "target": 6293566
+  },
+  {
+   "veneer_va": 1638044,
+   "kind": "B.W",
+   "target": 6293442
+  },
+  {
+   "veneer_va": 1638048,
+   "kind": "B.W",
+   "target": 6293426
+  },
+  {
+   "veneer_va": 1638052,
+   "kind": "B.W",
+   "target": 6293614
+  },
+  {
+   "veneer_va": 1638056,
+   "kind": "B.W",
+   "target": 6293618
+  },
+  {
+   "veneer_va": 1638060,
+   "kind": "B.W",
+   "target": 6293802
+  },
+  {
+   "veneer_va": 1638064,
+   "kind": "B.W",
+   "target": 6293680
+  },
+  {
+   "veneer_va": 1638068,
+   "kind": "B.W",
+   "target": 6293740
+  },
+  {
+   "veneer_va": 1638072,
+   "kind": "B.W",
+   "target": 6293710
+  },
+  {
+   "veneer_va": 1638076,
+   "kind": "B.W",
+   "target": 6293946
+  },
+  {
+   "veneer_va": 1638080,
+   "kind": "B.W",
+   "target": 6293784
+  },
+  {
+   "veneer_va": 1638084,
+   "kind": "B.W",
+   "target": 6293634
+  },
+  {
+   "veneer_va": 1638088,
+   "kind": "B.W",
+   "target": 6293888
+  },
+  {
+   "veneer_va": 1638092,
+   "kind": "B.W",
+   "target": 6293622
+  },
+  {
+   "veneer_va": 1638096,
+   "kind": "B.W",
+   "target": 6293958
+  },
+  {
+   "veneer_va": 1638100,
+   "kind": "B.W",
+   "target": 6294526
+  },
+  {
+   "veneer_va": 1638108,
+   "kind": "B.W",
+   "target": 6294544
+  },
+  {
+   "veneer_va": 1638112,
+   "kind": "B.W",
+   "target": 6294728
+  },
+  {
+   "veneer_va": 1638116,
+   "kind": "B.W",
+   "target": 6295144
+  },
+  {
+   "veneer_va": 1638124,
+   "kind": "B.W",
+   "target": 6294622
+  },
+  {
+   "veneer_va": 1638128,
+   "kind": "B.W",
+   "target": 6294860
+  },
+  {
+   "veneer_va": 1638132,
+   "kind": "B.W",
+   "target": 6294584
+  },
+  {
+   "veneer_va": 1638136,
+   "kind": "B.W",
+   "target": 6294962
+  },
+  {
+   "veneer_va": 1638140,
+   "kind": "B.W",
+   "target": 6294914
+  }
+ ],
+ "unique_targets": [
+  6291456,
+  6291488,
+  6291636,
+  6291852,
+  6291856,
+  6291960,
+  6292148,
+  6292176,
+  6292244,
+  6292312,
+  6292354,
+  6292368,
+  6292380,
+  6292410,
+  6292430,
+  6292472,
+  6292490,
+  6292518,
+  6292548,
+  6292576,
+  6292656,
+  6292860,
+  6292876,
+  6293090,
+  6293276,
+  6293282,
+  6293288,
+  6293306,
+  6293326,
+  6293344,
+  6293364,
+  6293384,
+  6293404,
+  6293414,
+  6293426,
+  6293442,
+  6293458,
+  6293526,
+  6293566,
+  6293614,
+  6293618,
+  6293622,
+  6293634,
+  6293680,
+  6293710,
+  6293740,
+  6293784,
+  6293802,
+  6293888,
+  6293946,
+  6293958,
+  6294526,
+  6294544,
+  6294584,
+  6294622,
+  6294728,
+  6294860,
+  6294914,
+  6294962,
+  6295144
+ ]
+}

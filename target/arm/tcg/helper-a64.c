@@ -1,6 +1,8 @@
 /*
  *  AArch64 specific helpers
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  *  Copyright (c) 2013 Alexander Graf <agraf@suse.de>
  *
  * This library is free software; you can redistribute it and/or
@@ -627,6 +629,24 @@ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
     uint64_t spsr = env->banked_spsr[spsr_idx];
     int new_el;
     bool return_to_aa64 = (spsr & PSTATE_nRW) == 0;
+
+    /* n1 emulator harness: catch returns to table-shaped pcs (an
+     * L2/L1 row value leaked into a thread pc slot) — log the
+     * dispatcher call site (x30) and sp at the moment of return. */
+    if ((new_pc & 0xfff) == 0x403 && new_pc >= 0x10c9000 &&
+        new_pc <= 0x10ccfff) {
+        static int n;
+
+        if (n++ < 20) {
+            qemu_log_mask(LOG_UNIMP, "N1ERET: ->0x%llx x30=0x%llx"
+                          " sp=0x%llx x8=0x%llx x4=0x%llx\n",
+                          (unsigned long long)new_pc,
+                          (unsigned long long)env->xregs[30],
+                          (unsigned long long)env->xregs[31],
+                          (unsigned long long)env->xregs[8],
+                          (unsigned long long)env->xregs[4]);
+        }
+    }
 
     aarch64_save_sp(env, cur_el);
 

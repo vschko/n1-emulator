@@ -1,6 +1,8 @@
 /*
  * ARM page table walking.
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -18,6 +20,8 @@
 #include "internals.h"
 #include "cpu-features.h"
 #include "idau.h"
+
+bool arm_n1_n1heal_on;   /* n1 harness: N1_HEAL env enables the fault-heal (default off) */
 
 typedef struct S1Translate {
     /*
@@ -700,6 +704,15 @@ static bool S1_ptw_translate(CPUARMState *env, S1Translate *ptw,
     return true;
 
  fail:
+    {
+        static int n1_dbg;
+
+        if (n1_dbg++ < 100) {
+            qemu_log_mask(LOG_UNIMP, "N1DBG: s1ptw FAIL addr=0x%llx"
+                          " type=%d\n", (unsigned long long)addr,
+                          (int)fi->type);
+        }
+    }
     assert(fi->type != ARMFault_None);
     if (fi->type == ARMFault_GPCFOnOutput) {
         fi->type = ARMFault_GPCFOnWalk;
@@ -782,10 +795,40 @@ static uint64_t arm_ldq_ptw(CPUARMState *env, S1Translate *ptw,
         if (unlikely(result != MEMTX_OK)) {
             fi->type = ARMFault_SyncExternalOnWalk;
             fi->ea = arm_extabort_type(result);
+            {
+                static int n1_dbg;
+
+                if (n1_dbg++ < 100) {
+                    qemu_log_mask(LOG_UNIMP, "N1DBG: ldq_ptw MMIO FAIL"
+                                  " phys=0x%llx res=%d\n",
+                                  (unsigned long long)ptw->out_phys,
+                                  (int)result);
+                }
+            }
             return 0;
+        }
+        {
+            static int n1_dbg_ok;
+
+            if (n1_dbg_ok++ < 40) {
+                qemu_log_mask(LOG_UNIMP, "N1DBG: ldq_ptw MMIO ok"
+                              " phys=0x%llx data=0x%llx\n",
+                              (unsigned long long)ptw->out_phys,
+                              (unsigned long long)data);
+            }
         }
     }
     return data;
+}
+
+static void n1_dbg_casq(uint64_t phys)
+{
+    static int n;
+
+    if (n++ < 60) {
+        qemu_log_mask(LOG_UNIMP, "N1DBG: casq FAIL phys=0x%llx\n",
+                      (unsigned long long)phys);
+    }
 }
 
 static uint64_t arm_casq_ptw(CPUARMState *env, uint64_t old_val,
@@ -815,6 +858,7 @@ static uint64_t arm_casq_ptw(CPUARMState *env, uint64_t old_val,
             if (unlikely(result != MEMTX_OK)) {
                 fi->type = ARMFault_SyncExternalOnWalk;
                 fi->ea = arm_extabort_type(result);
+                n1_dbg_casq(ptw->out_phys);
                 if (need_lock) {
                     bql_unlock();
                 }
@@ -825,6 +869,7 @@ static uint64_t arm_casq_ptw(CPUARMState *env, uint64_t old_val,
                 if (unlikely(result != MEMTX_OK)) {
                     fi->type = ARMFault_SyncExternalOnWalk;
                     fi->ea = arm_extabort_type(result);
+                n1_dbg_casq(ptw->out_phys);
                     if (need_lock) {
                         bql_unlock();
                     }
@@ -837,6 +882,7 @@ static uint64_t arm_casq_ptw(CPUARMState *env, uint64_t old_val,
             if (unlikely(result != MEMTX_OK)) {
                 fi->type = ARMFault_SyncExternalOnWalk;
                 fi->ea = arm_extabort_type(result);
+                n1_dbg_casq(ptw->out_phys);
                 if (need_lock) {
                     bql_unlock();
                 }
@@ -847,6 +893,7 @@ static uint64_t arm_casq_ptw(CPUARMState *env, uint64_t old_val,
                 if (unlikely(result != MEMTX_OK)) {
                     fi->type = ARMFault_SyncExternalOnWalk;
                     fi->ea = arm_extabort_type(result);
+                n1_dbg_casq(ptw->out_phys);
                     if (need_lock) {
                         bql_unlock();
                     }
@@ -1490,12 +1537,33 @@ static int get_S1prot(CPUARMState *env, ARMMMUIdx mmu_idx, bool is_aa64,
     have_wxn = arm_feature(env, ARM_FEATURE_LPAE);
 
     if (have_wxn) {
+        extern bool arm_n1_af_bypass;
+
         wxn = regime_sctlr(env, mmu_idx) & SCTLR_WXN;
+        /*
+         * n1 emulator harness: the firmware boots SCTLR_EL1.WXN=1
+         * (Apple W^X) yet parks EL0 threads on pages its tables mark
+         * RW; a permissive harness runs W^X off so fetches go through.
+         */
+        if (arm_n1_af_bypass) {
+            wxn = 0;
+        }
     }
 
     if (is_aa64) {
         if (regime_has_2_ranges(mmu_idx) && !is_user) {
-            xn = pxn || (user_rw & PAGE_WRITE);
+            extern bool arm_n1_af_bypass;
+
+            /*
+             * n1 harness: Apple early boot executes EL0-writable pages
+             * at EL1 (its W^X discipline only tightens later); drop the
+             * implied user-write XN so fetches go through.
+             */
+            if (arm_n1_af_bypass) {
+                xn = xn || pxn;
+            } else {
+                xn = pxn || (user_rw & PAGE_WRITE);
+            }
         }
     } else if (arm_feature(env, ARM_FEATURE_V7)) {
         switch (regime_el(mmu_idx)) {
@@ -2075,7 +2143,81 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
         (!(descriptor & 2) &&
          !lpae_block_desc_valid(cpu, param.ds, param.gran, level))) {
         /* Invalid, or a block descriptor at an invalid level */
-        goto do_translation_fault;
+        {
+            extern bool arm_n1_af_bypass;
+            bool healed = false;
+
+            /*
+             * n1 harness: the firmware's mapper populates its PTEs
+             * lazily (leaves and whole rows) and real HW fills the gaps
+             * via HTTU-like behaviour.  Exactly-empty slots inside the
+             * covered windows are healed with identity mappings so the
+             * boot keeps running: level-3 gets a RW leaf (attr0, SH=3,
+             * AF), level-2 gets a 2 MB identity block.  Rows 8/9/10 and
+             * 0x1fe/0x1ff are excluded at level 2 — the mapper's
+             * recursive PT-alias window (VA 0x3fc08000) resolves
+             * through those cells as table pointers.  AT/debug walks
+             * must not heal (the mapper service relies on their
+             * verdicts).  The firmware's own non-zero writes always
+             * win (heal fires only on a exactly-zero slot).
+             */
+            {
+                static bool checked;
+
+                if (!checked) {
+                    checked = true;
+                    arm_n1_n1heal_on = getenv("N1_HEAL") != NULL;
+                }
+            }
+            if (arm_n1_n1heal_on && arm_n1_af_bypass && descriptor == 0 &&
+                !ptw->in_debug && !ptw->in_at &&
+                !regime_is_stage2(mmu_idx) &&
+                ((address >= 0x700000ULL && address < 0x2700000ULL) ||
+                 (address >= 0x4c000000ULL && address < 0x50000000ULL) ||
+                 (address >= 0xe000000ULL && address < 0xee00000ULL))) {
+                int n1_row = (address >> 21) & 0x1ff;
+                uint64_t plant = 0;
+
+                if (level == 3) {
+                    plant = (address & ~(uint64_t)0xfff) | 0x743;
+                } else if (level == 2 && n1_row != 8 && n1_row != 9 &&
+                           n1_row != 10 && n1_row != 0x1fe &&
+                           n1_row != 0x1ff) {
+                    plant = (address & ~(uint64_t)0x1fffff) | 0x741;
+                }
+                if (plant) {
+                    uint64_t cur = arm_casq_ptw(env, 0, plant, ptw, fi);
+
+                    if (fi->type != ARMFault_None) {
+                        goto do_fault;
+                    }
+                    if (cur == plant) {
+                        static int n1_heal_log;
+
+                        healed = true;
+                        descriptor = plant;
+                        new_descriptor = plant;
+                        if (n1_heal_log++ < 60) {
+                            qemu_log_mask(LOG_UNIMP, "N1HEAL: L%d"
+                                          " va=0x%llx pte@0x%llx"
+                                          " -> 0x%llx\n", level,
+                                          (unsigned long long)address,
+                                          (unsigned long long)
+                                          ptw->out_phys,
+                                          (unsigned long long)plant);
+                        }
+                    } else {
+                        /* Lost the race: re-evaluate the winner. */
+                        descriptor = cur;
+                        new_descriptor = cur;
+                        goto restart_atomic_update;
+                    }
+                }
+            }
+            if (!healed) {
+                goto do_translation_fault;
+            }
+        }
     }
 
     descaddr = descriptor & descaddrmask;
@@ -2126,8 +2268,14 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
     descaddr |= (address & (page_size - 1));
 
     if (likely(!ptw->in_debug)) {
-        /* Check descriptor AF bit */
-        if (!(descriptor & (1 << 10)) && !param.ha) {
+        /* Check descriptor AF bit.  The n1 emulator harness runs the
+         * firmware without hardware access-flag update; its dynamic
+         * PTEs are written AF-less on purpose (real HW sets AF via
+         * HTTU).  With the golden boot armed, treat AF as set. */
+        extern bool arm_n1_af_bypass;
+
+        if (!(descriptor & (1 << 10)) && !param.ha
+            && !arm_n1_af_bypass) {
             fi->type = ARMFault_AccessFlag;
             goto do_fault;
         }
@@ -2417,11 +2565,48 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
 
     result->f.phys_addr = descaddr;
     result->f.lg_page_size = ctz64(page_size);
+    {
+        static bool n1_probe_va;
+        extern bool arm_n1_af_bypass;
+
+        if (!n1_probe_va && arm_n1_af_bypass &&
+            (address & ~0xfffULL) == 0x1000000ULL) {
+            n1_probe_va = true;
+            qemu_log_mask(LOG_UNIMP, "N1WALK: va=0x%llx -> pa=0x%llx"
+                          " (code page fetch)\n",
+                          (unsigned long long)address,
+                          (unsigned long long)result->f.phys_addr);
+        }
+    }
     return false;
 
  do_translation_fault:
     fi->type = ARMFault_Translation;
  do_fault:
+    {
+        static int n1_dbg;
+        static uint64_t last_addr, last_desc;
+        static int last_type;
+
+        if (n1_dbg++ < 200 &&
+            (last_addr != address || last_desc != descriptor ||
+             last_type != (int)fi->type)) {
+            last_addr = address;
+            last_desc = descriptor;
+            last_type = (int)fi->type;
+            qemu_log_mask(LOG_UNIMP, "N1DBG: lpae FAULT va=0x%llx"
+                          " type=%d level=%d descaddr=0x%llx desc=0x%llx"
+                          " mmu_idx=%d req=0x%x prot=0x%x tattr=0x%llx"
+                          " vttbr=0x%llx hcrvm=%d\n",
+                          (unsigned long long)address, (int)fi->type,
+                          level, (unsigned long long)descaddr,
+                          (unsigned long long)descriptor, (int)mmu_idx,
+                          (int)ptw->in_prot_check, (int)result->f.prot,
+                          (unsigned long long)tableattrs,
+                          (unsigned long long)env->cp15.vttbr_el2,
+                          (int)!!(env->cp15.hcr_el2 & HCR_VM));
+        }
+    }
     if (fi->s1ptw) {
         /* Retain the existing stage 2 fi->level */
         assert(fi->stage2);

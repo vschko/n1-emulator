@@ -20,3 +20,29 @@ GTAGS
 *.swp
 *.patch
 *.gcov
+build/
+artifacts/
+qemu.log
+
+# Local N1 firmware, analysis databases and captures
+*.flat
+*.ftab
+*.ipsw
+*.im4p
+*-segments.bin
+*-segments.json
+*.bndb*
+*.i64
+*.id[0-9]
+*.pcap*
+*.pclog
+*.log
+.n1-cache/
+__pycache__/
+.DS_Store
+.env
+.env.*
+
+# Keep project notes local. Upstream QEMU files are already tracked.
+*.md
+!/README.md

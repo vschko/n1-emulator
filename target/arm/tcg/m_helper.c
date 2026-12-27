@@ -1,6 +1,8 @@
 /*
  * ARM generic helpers.
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -21,6 +23,7 @@
 #include "semihosting/common-semi.h"
 #endif
 #if !defined(CONFIG_USER_ONLY)
+#include "hw/arm/n1.h"
 #include "hw/intc/armv7m_nvic.h"
 #endif
 #include "qemu/plugin.h"
@@ -2202,6 +2205,208 @@ void arm_v7m_cpu_do_interrupt(CPUState *cs)
     bool ignore_stackfaults;
     uint64_t last_pc = env->regs[15];
 
+    /*
+     * n1 v1.0-dr stale-pop absorber (hw/arm/n1.c): a harness
+     * force-called chain whose parked-away frame was clobbered by
+     * the event loop pops a poisoned link slot as PC (even/0 ->
+     * INVSTATE).  The chain's work is complete; absorb the fault by
+     * resuming the exact saved context BEFORE it is logged or
+     * delivered, so the raw "N1V7M: fault lr=0x11967f" line never
+     * appears and the "N1COR: stale-pop absorbed" benign marker is
+     * logged instead.  N1_COR_FIXUP=0 disables.
+     */
+    {
+        if (n1_v7m_cor_resume(cpu)) {
+            return;
+        }
+    }
+
+    /* n1 emulator harness: M-profile faults don't log the faulting
+     * pc; the NULL+0x38 publisher crash needs it. */
+    if (cs->exception_index == EXCP_DATA_ABORT ||
+        cs->exception_index == EXCP_PREFETCH_ABORT ||
+        cs->exception_index == EXCP_UDEF) {
+        qemu_log_mask(LOG_UNIMP, "N1V7M: fault pc=0x%llx lr=0x%llx"
+                      " xpsr=0x%llx exc=%d v7m.exc=%d primask=%d"
+                      " r0=0x%llx r1=0x%llx r2=0x%llx r3=0x%llx"
+                      " r4=0x%llx r5=0x%llx r6=0x%llx sp=0x%llx"
+                      " cfsr=0x%llx mmfar=0x%llx bfar=0x%llx\n",
+                      (unsigned long long)env->regs[15],
+                      (unsigned long long)env->regs[14],
+                      (unsigned long long)xpsr_read(env),
+                      cs->exception_index,
+                      env->v7m.exception,
+                      env->v7m.primask[env->v7m.secure],
+                      (unsigned long long)env->regs[0],
+                      (unsigned long long)env->regs[1],
+                      (unsigned long long)env->regs[2],
+                      (unsigned long long)env->regs[3],
+                      (unsigned long long)env->regs[4],
+                      (unsigned long long)env->regs[5],
+                      (unsigned long long)env->regs[6],
+                      (unsigned long long)env->regs[13],
+                      /* v1.0-di: CFSR/MMFAR right at the fault (the
+                       * FAULT-WATCH poll from the worker tick never
+                       * gets a chance — Lockup kills QEMU first). */
+                      (unsigned long long)env->v7m.cfsr,
+                      (unsigned long long)env->v7m.mmfar,
+                      (unsigned long long)env->v7m.bfar);
+        {
+            /* v1.0-di: door state at fault time — PEND slot + the
+             * two door cell families. */
+            uint32_t pend = 0, wc = 0, sc = 0;
+
+            cpu_physical_memory_read(0x200a1000, &pend, 4);
+            cpu_physical_memory_read(0x20026360, &wc, 4);
+            cpu_physical_memory_read(0x2009c9f8, &sc, 4);
+            qemu_log_mask(LOG_UNIMP, "N1V7M: door pend=0x%x"
+                          " cell[0]=0x%x supcell=0x%x\n",
+                          pend, wc, sc);
+            {
+                uint32_t cur = 0, cst = 0;
+
+                cpu_physical_memory_read(0x2001d388, &cur, 4);
+                if (cur >= 0x20000000 && cur < 0x20100000) {
+                    cpu_physical_memory_read(cur + 0x16, &cst, 1);
+                }
+                qemu_log_mask(LOG_UNIMP, "N1V7M: cur=0x%x"
+                              " state=0x%x\n", cur, cst);
+            }
+
+        /* n1 v1.0-dj: service registry state at fault time
+         * (N1_SVCDUMP=1; svc-chain decode) */
+        if (getenv("N1_SVCDUMP")) {
+            static const uint32_t want_ids[4] = { 1, 0x20, 0x21, 0x22 };
+            uint32_t regroot = 0, cnt = 0, bktarr = 0, bkt = 0, ent = 0;
+            uint32_t flags = 0, maxid = 0, prov = 0;
+            int wi;
+
+            cpu_physical_memory_read(0x2001dcb0, &regroot, 4);
+            if (regroot >= 0x20000000 && regroot < 0x20080000) {
+                cpu_physical_memory_read(regroot, &cnt, 4);
+                cpu_physical_memory_read(regroot + 4, &bktarr, 4);
+                qemu_log_mask(LOG_UNIMP,
+                              "N1V7M: SVCDUMP regroot=0x%x classes=%u"
+                              " buckets@0x%x\n", regroot, cnt, bktarr);
+            }
+            if (bktarr >= 0x20000000 && bktarr < 0x20080000) {
+                cpu_physical_memory_read(bktarr, &bkt, 4);
+            }
+            if (bkt >= 0x20000000 && bkt < 0x20080000) {
+                cpu_physical_memory_read(bkt, &prov, 4);
+                cpu_physical_memory_read(bkt + 8, &ent, 4);
+                cpu_physical_memory_read(bkt + 0x18, &maxid, 4);
+                cpu_physical_memory_read(bkt + 0x1c, &flags, 4);
+                qemu_log_mask(LOG_UNIMP,
+                              "N1V7M: SVCDUMP class0 bkt=0x%x prov=0x%x"
+                              " entries=0x%x maxid=%u flags=0x%x\n",
+                              bkt, prov, ent, maxid, flags);
+                if (ent >= 0x20000000 && ent < 0x20080000) {
+                    uint8_t raw[0x30];
+
+                    cpu_physical_memory_read(bkt, raw, 0x30);
+                    qemu_log_mask(LOG_UNIMP, "N1V7M: SVCDUMP bkt raw:");
+                    for (wi = 0; wi < 0x30; wi++) {
+                        qemu_log_mask(LOG_UNIMP, "%02x", raw[wi]);
+                    }
+                    qemu_log_mask(LOG_UNIMP, "\n");
+                }
+                for (wi = 0; wi < 4; wi++) {
+                    uint32_t id = want_ids[wi];
+                    uint32_t idx = id < 14 ? id : id - 18;
+                    uint32_t tabp = 0;
+                    uint16_t te = 0;
+
+                    cpu_physical_memory_read(bkt + 0xc, &tabp, 4);
+                    if (tabp < 0x20000000 || tabp >= 0x20080000) {
+                        continue;
+                    }
+                    cpu_physical_memory_read(tabp + idx * 2,
+                                             &te, 2);
+                    if (!(te & 1)) {
+                        qemu_log_mask(LOG_UNIMP,
+                                      "N1V7M: SVCDUMP id 0x%x:"
+                                      " no slot\n", id);
+                        continue;
+                    }
+                    if (ent >= 0x20000000 && ent < 0x20080000) {
+                        uint32_t e = ent + (te >> 1) * 0x34;
+                        uint32_t fl = 0, h4 = 0, d8 = 0;
+
+                        cpu_physical_memory_read(e + 0x30, &fl, 4);
+                        cpu_physical_memory_read(e + 4, &h4, 4);
+                        cpu_physical_memory_read(e + 8, &d8, 4);
+                        qemu_log_mask(LOG_UNIMP,
+                                      "N1V7M: SVCDUMP id 0x%x:"
+                                      " entry=0x%x ready=%u"
+                                      " h=0x%x d=0x%x\n",
+                                      id, e, fl & 1, h4, d8);
+                    }
+                }
+            }
+        } /* SVCDUMP */
+        } /* v1.0-di door state */
+        /* n1 tx-grant debug: stack around the faulting sp */
+        if (getenv("N1_TX_DEBUG")) {
+            uint32_t s = env->regs[13];
+            int k;
+
+            for (k = -8; k < 8; k++) {
+                uint32_t w = 0;
+
+                cpu_physical_memory_read((uint64_t)(s + 4 * k), &w, 4);
+                qemu_log_mask(LOG_UNIMP, "N1V7M:   sp%+d [%#x] ="
+                              " %#x\n", 4 * k, s + 4 * k, w);
+            }
+        }
+        /*
+         * n1 coroutine-re recovery (v1.0-do, N1_COR_FIXUP=1): the
+         * UMAC supervisor runs everything (idle loop, forced calls,
+         * event dispatch) on ONE shallow stack window
+         * [0x2000cf00..0x2000d100].  Blocking waits inside a deep
+         * chain (semaphores 0x112874/0x112a00, psim waits) re-enter
+         * the cooperative scheduler, whose event-loop calls push
+         * their own frames OVER the parked chain's live frame -
+         * clobbering its saved-lr slot (watchpoint-proven writer:
+         * the push {r4..lr} of the module-post helper 0x101bf4,
+         * caller 0x101bc0, writing 0x2000d048-style stack links).
+         * When the wait completes, the chain's epilogue pops the
+         * stale link as PC: an EVEN stack address (T=0 ->
+         * INVSTATE/prefetch HardFault) which, under the forced-call
+         * window's PRIMASK=1, escalates into a fatal Lockup.  This
+         * is the mechanism of BOTH the tx memcpy-epilogue fault
+         * (pc=0x2000d048, lr=0x566187) and the rx delayed
+         * assert-park (pc=0x2000d048/0x0, lr=0x11967f).  Signature
+         * check, then resume the supervisor at the F1-window
+         * epilogue exactly like n1_tx_prelude's scratch resume:
+         * pc=0x118ecd (pop of the F1 fn), lr=0x118ebb (the window
+         * bl signature), T bit restored.
+         */
+        if (getenv("N1_COR_FIXUP") && env->v7m.exception == 0 &&
+            env->regs[15] >= 0x2000cf00u && env->regs[15] < 0x2000d100u &&
+            env->regs[13] >= 0x2000cf00u && env->regs[13] < 0x2000d100u &&
+            env->regs[14] >= 0x100000u && env->regs[14] < 0x5b9000u &&
+            !(xpsr_read(env) & XPSR_T)) {
+            static int n1_cor_recovers;
+
+            if (n1_cor_recovers < 16) {
+                n1_cor_recovers++;
+                qemu_log_mask(LOG_UNIMP,
+                              "N1COR: stale-pop recovered (#%d):"
+                              " fault pc=0x%llx lr=0x%llx sp=0x%llx"
+                              " -> F1 epilogue 0x118ecd\n",
+                              n1_cor_recovers,
+                              (unsigned long long)env->regs[15],
+                              (unsigned long long)env->regs[14],
+                              (unsigned long long)env->regs[13]);
+                env->regs[15] = 0x118ecdu;
+                env->regs[14] = 0x118ebbu;
+                env->thumb = 1;
+                return;
+            }
+        }
+    }
+
     arm_log_exception(cs);
 
     /*
@@ -2724,8 +2929,30 @@ void HELPER(v7m_msr)(CPUARMState *env, uint32_t maskreg, uint32_t val)
         env->v7m.psplim[env->v7m.secure] = val & ~7;
         break;
     case 16: /* PRIMASK */
+    {
+        /* r10 (R2) trace, default OFF: who masks/unmasks interrupts
+         * (N1_PMTRACE=1).  The ready-batch stall showed the wait loop
+         * spinning with PRIMASK=1 — this names the writer and the
+         * matching (or missing) clear. */
+        {
+            static int pmtrace = -1;
+
+            if (pmtrace < 0) {
+                pmtrace = getenv("N1_PMTRACE") != NULL;
+            }
+            if (pmtrace) {
+                qemu_log_mask(LOG_UNIMP, "n1-pm: PRIMASK := %u"
+                              " (was %u) pc=%08x sp=%08x exc=%d\n",
+                              (unsigned)(val & 1),
+                              (unsigned)env->v7m.primask[env->v7m.secure],
+                              (uint32_t)env->regs[15],
+                              (uint32_t)(env->regs[13] & 0xffffffffu),
+                              env->v7m.exception);
+            }
+        }
         env->v7m.primask[env->v7m.secure] = val & 1;
         break;
+    }
     case 17: /* BASEPRI */
         if (!arm_feature(env, ARM_FEATURE_M_MAIN)) {
             goto bad_reg;

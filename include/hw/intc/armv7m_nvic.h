@@ -1,6 +1,8 @@
 /*
  * ARMv7M NVIC object
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2017 Linaro Ltd
  * Written by Peter Maydell <peter.maydell@linaro.org>
  *
@@ -97,6 +99,11 @@ struct NVICState {
  * of architecturally banked exceptions.
  */
 void armv7m_nvic_set_pending(NVICState *s, int irq, bool secure);
+
+/* r10 (R2): read-only diagnostic of the NVIC's true state around one
+ * exception (enable/pending/active/prio, vectpending, execution
+ * priority, CPU mask registers). */
+void armv7m_nvic_probe_exc(NVICState *s, unsigned irq, const char *when);
 /**
  * armv7m_nvic_set_pending_derived: mark this derived exception as pending
  * @s: the NVIC

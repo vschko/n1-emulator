@@ -1,6 +1,8 @@
 /*
  * QEMU ARM CPU -- internal functions and types
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2014 Linaro Ltd
  *
  * This program is free software; you can redistribute it and/or
@@ -1753,6 +1755,7 @@ void arm_cpu_sme_finalize(ARMCPU *cpu, Error **errp);
 void arm_cpu_pauth_finalize(ARMCPU *cpu, Error **errp);
 void arm_cpu_lpa2_finalize(ARMCPU *cpu, Error **errp);
 void aarch64_max_tcg_initfn(Object *obj);
+void aarch64_n1_tcg_initfn(Object *obj);
 void aarch64_add_pauth_properties(Object *obj);
 void aarch64_add_sve_properties(Object *obj);
 void aarch64_add_sme_properties(Object *obj);

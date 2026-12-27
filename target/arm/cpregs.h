@@ -1,6 +1,8 @@
 /*
  * QEMU ARM CP Register access and descriptions
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2022 Linaro Ltd
  *
  * This program is free software; you can redistribute it and/or
@@ -149,6 +151,12 @@ enum {
      * should not trap to EL2 when HCR_EL2.NV is set.
      */
     ARM_CP_NV_NO_TRAP            = 1 << 22,
+    /*
+     * Permit an implementation-defined register to be exposed below the
+     * architectural minimum EL implied by its opc1 encoding.  Some Apple
+     * CPU registers use reserved encodings this way.
+     */
+    ARM_CP_ALLOW_LOWER_EL         = 1 << 23,
 };
 
 /*

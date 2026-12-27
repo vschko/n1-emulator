@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Vladislav Shevchenko
+
+"""gen.py — generate the synthesised UMAC ROM sources.
+
+Reads the checked-in 60-entry ABI map entries.json and emits into build/:
+  entries.S    — one 4-byte B.W thunk per entry, at the exact VMA
+  entries.inc  — linker section placement for the thunks
+  entries.c    — ret-0 fallback wrappers (one per not-yet-real entry)
+  entries.h    — entry index defines
+  entries.json.out — address/name table for host-side ROM statistics
+
+Real implementations live in umac_rom.c; the IMPL map below binds
+entry VAs to impl symbols.  Everything not in IMPL or SPECIAL gets a
+ret-0 fallback identical to the old stub page.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ENTRIES = HERE / "entries.json"
+BUILD = HERE / "build"
+
+# entry VA -> implementation symbol (defined in umac_rom.c / entries.c)
+IMPL = {
+    0x600662: "impl_600662",   # DSLL8_Init
+    0x60071c: "impl_60071c",   # DSLL8 moveItemToList variant
+    0x600722: "impl_600722",   # DSLL8_moveItemToList
+    0x600728: "impl_600728",   # DSLL8_GetListIndex
+    0x60073a: "impl_60073a",   # DSLL8_GetNumberOfItems
+    0x60074e: "impl_60074e",   # DSLL8_GetHeadOfList
+    0x600760: "impl_600760",   # DSLL8_GetTailOfList
+    0x600774: "impl_600774",   # DSLL8_GetNextItem
+    0x600788: "impl_600788",   # DSLL8_GetPrevItem
+    0x6002d0: "impl_6002d0",
+    0x600314: "impl_600314",
+    0x600358: "impl_600358",
+    0x600382: "impl_600382",
+    0x600390: "impl_600390",
+    0x60039c: "impl_60039c",
+    0x6003ba: "impl_6003ba",
+    0x6003ce: "impl_6003ce",
+    0x6003f8: "impl_6003f8",
+    0x60040a: "impl_60040a",
+    0x600426: "impl_600426",
+    0x600444: "impl_600444",
+    0x6004b0: "impl_6004b0",
+    0x60057c: "impl_60057c",
+    0x6007d2: "impl_6007d2",   # coreif work-queue dequeue-head
+    0x600816: "impl_600816",   # coreif work-queue append
+    0x60083e: "impl_60083e",   # coreif work-queue splice
+    0x60086e: "impl_60086e",   # coreif work-queue count
+    0x60018c: "impl_60018c",
+    0x60079c: "impl_60079c",
+    0x6007a6: "impl_6007a6",
+    0x600882: "impl_600882",   # bounded queue initialization
+    0x6008ec: "impl_6008ec",   # Core2WorldBuffX enqueue
+    0x60092a: "impl_60092a",   # sorted request insertion
+    0x6009ba: "impl_6009ba",   # retrieve node by request pointer
+    0x600980: "impl_600980",   # remove queue node
+    0x6009c6: "impl_6009c6",   # NTFFSM initial routing and callback context
+    0x600872: "impl_600872",   # coreif work-queue peek-head
+}
+
+# Log each entry under the first label of its _wfa/_wma assertion group.
+NAMES = {
+    0x600000: "te_fn0", 0x600020: "te_fn1", 0x6000b4: "te_fn2",
+    0x60018c: "FSM_GetState", 0x600190: "TE_HeapToggleUp",
+    0x6001f8: "TE_HeapToggleDown", 0x6002b4: "TE_HeapAdd",
+    0x6002d0: "TE_StartTimer", 0x600314: "TE_HeapRemove",
+    0x600358: "TE_HeapModifyTime", 0x600382: "TE_SetTimer",
+    0x600390: "TE_StopTimer", 0x60039c: "TE_HeapGetTimerTime*",
+    0x6003ba: "TE_ExpandTime", 0x6003ce: "TE_GetTimerTSF",
+    0x6003f8: "TE_HeapGetTimerAuxData*", 0x60040a: "TE_HeapSetTimerType",
+    0x600426: "TE_HeapSetTimerGroup", 0x600444: "TE_HeapGetRoot*",
+    0x600460: "TE_HeapGetNearestNonLocalTimerStep",
+    0x6004b0: "TE_HeapGetNearestNonLocalTimer", 0x60057c: "TE_HeapInit",
+    0x60058c: "DSLL8_moveItemToList*", 0x600662: "DSLL8_Init",
+    0x60071c: "DSLL8_move_v", 0x600722: "DSLL8_moveItemToList",
+    0x600728: "DSLL8_GetListIndex", 0x60073a: "DSLL8_GetNumberOfItems",
+    0x60074e: "DSLL8_GetHeadOfList", 0x600760: "DSLL8_GetTailOfList",
+    0x600774: "DSLL8_GetNextItem", 0x600788: "DSLL8_GetPrevItem",
+    0x60079c: "DSLL8_SetAux", 0x6007a6: "DSLL8_GetAux", 0x6007b2: "WQE_GetPrevWqe",
+    0x6007c2: "WQE_GetNextWqe", 0x6007d2: "ntffsm_fn0",
+    0x600816: "ntffsm_fn1", 0x60083e: "ntffsm_fn2", 0x60086e: "ntffsm_fn3",
+    0x600872: "ntffsm_fn4", 0x600876: "ntffsm_fn5", 0x600882: "ntffsm_fn6",
+    0x6008b0: "ntffsm_fn7", 0x6008ce: "ntffsm_fn8", 0x6008ec: "ntffsm_fn9",
+    0x600918: "ntffsm_fn10", 0x60092a: "ntffsm_fn11",
+    0x600980: "ntffsm_fn12", 0x6009ba: "ntffsm_fn13",
+    0x6009c6: "NTFFSM_Init", 0x600bfe: "psctrl_fn0",
+    0x600c10: "psctrl_fn1", 0x600c38: "psctrl_fn2", 0x600c5e: "psctrl_fn3",
+    0x600cc8: "PsCtrl_HandleClients", 0x600d4c: "psctrl_fn5",
+    0x600d82: "psctrl_fn6", 0x600db2: "psctrl_fn7", 0x600e68: "psctrl_fn8",
+}
+
+
+def main():
+    addrs = sorted(json.loads(ENTRIES.read_text(encoding="utf-8"))["unique_targets"])
+    if len(addrs) != 60 or len(set(addrs)) != 60:
+        sys.exit(f"Expected 60 unique ROM entry points in {ENTRIES}")
+    BUILD.mkdir(exist_ok=True)
+
+    with (BUILD / "entries.S").open("w", encoding="utf-8") as fS, \
+         (BUILD / "entries.inc").open("w", encoding="utf-8") as fI, \
+         (BUILD / "entries.c").open("w", encoding="utf-8") as fC, \
+         (BUILD / "entries.h").open("w", encoding="utf-8") as fH:
+        fS.write("/* generated by tools/rom/gen.py — do not edit */\n"
+                 '.syntax unified\n.thumb\n'
+                 '#include "entries.h"\n\n')
+        fI.write("/* generated by tools/rom/gen.py — do not edit */\n")
+        fC.write('/* generated by tools/rom/gen.py — do not edit */\n'
+                 '#include <stdint.h>\n#include "entries.h"\n\n')
+        if os.environ.get('N1_ROM_STATS_BUILD'):
+            fC.write('#define ROM_STATS_EN (*(volatile uint32_t *)0x443f00u)\n'
+                     '#define ROM_STATS(i) do { if (ROM_STATS_EN) '
+                     '(*(volatile uint32_t *)(0x443f08u + 4u * (i)))++; }'
+                     ' while (0)\n\n')
+        else:
+            fC.write('#define ROM_STATS(i) do { } while (0)\n\n')
+        fH.write('/* generated by tools/rom/gen.py — do not edit */\n'
+                 '#ifndef ENTRIES_H\n#define ENTRIES_H\n\n')
+
+        for i, va in enumerate(addrs):
+            fH.write(f"#define EIDX_{va:06x} {i}\n")
+            # thunk at the frozen VMA
+            tgt = IMPL.get(va)
+            if tgt is None:
+                tgt = f"fb_{va:06x}"
+            fS.write(f'.section .e{va:06x},"ax"\n'
+                     f'.global thunk_{va:06x}\n'
+                     f'thunk_{va:06x}:\n'
+                     f'  b.w {tgt}\n\n')
+            fI.write(f'.e{va:06x} 0x{va:06x} : {{ KEEP(*(.e{va:06x})) }}\n')
+            if tgt.startswith("fb_"):
+                fC.write(f'uint32_t {tgt}(void) '
+                         f'{{ ROM_STATS(EIDX_{va:06x}); return 0; }}\n')
+        fH.write("\n#endif\n")
+
+    # host-side table for the QEMU stats dump
+    with (BUILD / "entries.json.out").open("w", encoding="utf-8") as f:
+        json.dump([{"idx": i, "va": a, "name": NAMES.get(a, "?")}
+                   for i, a in enumerate(addrs)], f, indent=0)
+
+    # self-contained linker script (rom.ld template + section list)
+    ld_tmpl = (HERE / "rom.ld").read_text(encoding="utf-8")
+    inc = (BUILD / "entries.inc").read_text(encoding="utf-8")
+    (BUILD / "rom.ld").write_text(
+        ld_tmpl.replace("INCLUDE entries.inc", inc), encoding="utf-8")
+    print("generated", BUILD)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

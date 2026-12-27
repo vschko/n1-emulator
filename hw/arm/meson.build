@@ -1,5 +1,13 @@
 arm_ss = ss.source_set()
 arm_common_ss = ss.source_set()
+# Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+arm_ss.add(when: 'CONFIG_N1', if_true: files(
+  'n1.c', 'n1-host.c', 'n1-datapath.c', 'n1-sta.c', 'n1-wcl.c', 'n1-pno.c', 'n1-power.c',
+  'n1-stats.c', 'n1-tcpka.c', 'n1-offload.c', 'n1-softap.c', 'n1-ap-offload.c',
+  'n1-scan.c',
+  'n1-lmac.c', 'n1-air.c', 'n1-mbox.c', 'n1-rx.c', 'n1-tx.c',
+  'n1-rom-synth.c', 'n1-wfrp.c',
+))
 arm_common_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('virt.c'))
 arm_common_ss.add(when: 'CONFIG_ACPI', if_true: files('virt-acpi-build.c'))
 arm_common_ss.add(when: 'CONFIG_DIGIC', if_true: files('digic_boards.c'))

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+system_ss.add(when: 'CONFIG_N1', if_true: files('n1-state-ack.c', 'n1-spmi.c', 'n1-aic.c', 'n1-uic.c', 'n1-gdma.c', 'n1-mswp.c'))
+system_ss.add(when: 'CONFIG_N1_WIFI', if_true: files('n1-logger.c'))
 system_ss.add(when: 'CONFIG_APPLESMC', if_true: files('applesmc.c'))
 system_ss.add(when: 'CONFIG_EDU', if_true: files('edu.c'))
 system_ss.add(when: 'CONFIG_FW_CFG_DMA', if_true: files('vmcoreinfo.c'))

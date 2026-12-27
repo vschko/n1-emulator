@@ -1,6 +1,8 @@
 /*
  * QEMU ARMv7-M TCG-only CPUs.
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2012 SUSE LINUX Products GmbH
  *
  * This code is licensed under the GNU GPL v2 or later.
@@ -12,6 +14,7 @@
 #include "cpu.h"
 #include "accel/tcg/cpu-ops.h"
 #include "internals.h"
+#include "qemu/log.h"
 
 #if !defined(CONFIG_USER_ONLY)
 
@@ -31,11 +34,31 @@ static bool arm_v7m_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
      * (which depends on state like BASEPRI, FAULTMASK and the
      * currently active exception).
      */
-    if (interrupt_request & CPU_INTERRUPT_HARD
-        && (armv7m_nvic_can_take_pending_exception(env->nvic))) {
-        cs->exception_index = EXCP_IRQ;
-        cs->cc->tcg_ops->do_interrupt(cs);
-        ret = true;
+    if (interrupt_request & CPU_INTERRUPT_HARD) {
+        if (armv7m_nvic_can_take_pending_exception(env->nvic)) {
+            cs->exception_index = EXCP_IRQ;
+            cs->cc->tcg_ops->do_interrupt(cs);
+            ret = true;
+        } else {
+            /* r10 (R2), default OFF (N1_NVIC_TRACE=1): the pend is
+             * requested at the CPU but refused — show why. */
+            static int nvtrace = -1;
+            static unsigned refuses;
+
+            if (nvtrace < 0) {
+                nvtrace = getenv("N1_NVIC_TRACE") != NULL;
+            }
+            if (nvtrace && (refuses++ < 40u || (refuses % 100000u) == 0u)) {
+                qemu_log_mask(LOG_UNIMP, "n1-v7m: HARD requested but"
+                              " refused #%u pc=%08x vectpending=%d"
+                              " primask=%u basepri=%u exc=%d\n", refuses,
+                              (uint32_t)env->regs[15],
+                              env->nvic ? env->nvic->vectpending : -1,
+                              env->v7m.primask[M_REG_NS],
+                              env->v7m.basepri[M_REG_NS],
+                              env->v7m.exception);
+            }
+        }
     }
     return ret;
 }
@@ -143,7 +166,12 @@ static void cortex_m7_initfn(Object *obj)
     set_feature(&cpu->env, ARM_FEATURE_M_MAIN);
     set_feature(&cpu->env, ARM_FEATURE_THUMB_DSP);
     cpu->midr = 0x411fc272; /* r1p2 */
-    cpu->pmsav7_dregion = 8;
+    /*
+     * ARMv7-M permits up to 16 MPU regions; the Apple N1 Wi-Fi UMAC
+     * firmware programs 11 v7M-style regions and asserts DREGION >= 11,
+     * so model the maximum.
+     */
+    cpu->pmsav7_dregion = 16;
     cpu->isar.mvfr0 = 0x10110221;
     cpu->isar.mvfr1 = 0x12000011;
     cpu->isar.mvfr2 = 0x00000040;

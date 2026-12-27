@@ -1,6 +1,8 @@
 /*
  *  AArch64 translation
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  *  Copyright (c) 2013 Alexander Graf <agraf@suse.de>
  *
  * This library is free software; you can redistribute it and/or
@@ -2796,6 +2798,19 @@ static void handle_sys(DisasContext *s, bool isread,
         /* Unknown register; this might be a guest error or a QEMU
          * unimplemented feature.
          */
+        {
+            extern bool arm_n1_af_bypass;
+
+            qemu_log_mask(LOG_UNIMP, "N1RI: %s op0:%d"
+                          " op1:%d crn:%d crm:%d op2:%d bypass=%d\n",
+                          isread ? "read" : "write", op0, op1, crn, crm, op2,
+                          (int)arm_n1_af_bypass);
+            if (arm_n1_af_bypass) {
+                /* n1 harness: Apple-proprietary probe ops (e.g.
+                 * 0xd50e871f) are benign no-ops */
+                return;
+            }
+        }
         qemu_log_mask(LOG_UNIMP, "%s access to unsupported AArch64 "
                       "system register op0:%d op1:%d crn:%d crm:%d op2:%d\n",
                       isread ? "read" : "write", op0, op1, crn, crm, op2);

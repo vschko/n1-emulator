@@ -1,6 +1,8 @@
 /*
  * QEMU AArch64 TCG CPUs
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2013 Linaro Ltd
  *
  * This program is free software; you can redistribute it and/or
@@ -1397,6 +1399,59 @@ void aarch64_max_tcg_initfn(Object *obj)
     object_property_add(obj, "x-l0gptsz", "uint32", cpu_max_get_l0gptsz,
                         cpu_max_set_l0gptsz, NULL, NULL);
     qdev_property_add_static(DEVICE(obj), &arm_cpu_lpa2_property);
+}
+
+#define N1_SYSREG(_name, _crm, _op2, _field)                           \
+    { .name = _name, .state = ARM_CP_STATE_AA64,                        \
+      .opc0 = 3, .opc1 = 0, .crn = 15, .crm = _crm, .opc2 = _op2,      \
+      .access = PL1_RW,                                                 \
+      .fieldoffset = offsetof(CPUARMState, cp15.apple_n1._field),       \
+      .resetvalue = 0 }
+
+static const ARMCPRegInfo n1_cp_reginfo[] = {
+    N1_SYSREG("HID8_EL1", 8, 0, hid8_el1),
+    N1_SYSREG("HID10_EL1", 10, 0, hid10_el1),
+    N1_SYSREG("HID21_EL1", 1, 3, hid21_el1),
+    N1_SYSREG("EHID3_EL1", 3, 1, ehid3_el1),
+    N1_SYSREG("EHID4_EL1", 4, 1, ehid4_el1),
+    N1_SYSREG("EHID10_EL1", 10, 1, ehid10_el1),
+    N1_SYSREG("EHID20_EL1", 1, 2, ehid20_el1),
+    { .name = "PRE_LLCFLUSH_TMR", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 7, .opc2 = 0,
+      .access = PL1_RW, .type = ARM_CP_ALLOW_LOWER_EL,
+      .fieldoffset = offsetof(CPUARMState, cp15.apple_n1.pre_llcflush_tmr),
+      .resetvalue = 0 },
+    { .name = "S3_7_C15_C4_6", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 7, .crn = 15, .crm = 4, .opc2 = 6,
+      .access = PL1_RW,
+      .fieldoffset = offsetof(CPUARMState, cp15.apple_n1.s3_7_c15_c4_6),
+      .resetvalue = 0 },
+    /*
+     * The power-management thread probes bit 34 before touching
+     * ACC_OVRD_EL1.  A clear reset value selects the no-override path used
+     * when the corresponding Apple watchdog diagnostic feature is absent.
+     */
+    { .name = "WatchDogDiag0", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 1, .opc2 = 6,
+      .access = PL1_R,
+      .type = ARM_CP_CONST | ARM_CP_ALLOW_LOWER_EL,
+      .resetvalue = 0 },
+};
+
+#undef N1_SYSREG
+
+void aarch64_n1_tcg_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    /*
+     * The N1 CCPU implementer/MIDR has not been captured from hardware
+     * yet; Apple implementer 0x61 with part 0 keeps the same tunable
+     * path the H16x ANE CCPU used and can be overridden with
+     * '-cpu n1,midr=...'.
+     */
+    cpu->midr = UINT64_C(0x610f0000);
+    define_arm_cp_regs(cpu, n1_cp_reginfo);
 }
 
 static const ARMCPUInfo aarch64_cpus[] = {

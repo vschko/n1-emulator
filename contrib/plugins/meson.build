@@ -9,6 +9,9 @@ contrib_plugins = [
 'howvec.c',
 'hwprofile.c',
 'ips.c',
+# Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+'n1trace.c',
+'n1pclog.c',
 'stoptrigger.c',
 'traps.c',
 'uftrace.c',

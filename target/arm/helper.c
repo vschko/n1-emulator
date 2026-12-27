@@ -1,6 +1,8 @@
 /*
  * ARM generic helpers.
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -12,6 +14,7 @@
 #include "cpu.h"
 #include "internals.h"
 #include "cpu-features.h"
+#include "exec/tb-flush.h"
 #include "exec/page-protection.h"
 #include "exec/mmap-lock.h"
 #include "qemu/main-loop.h"
@@ -2770,9 +2773,77 @@ static void vmsa_tcr_el12_write(CPUARMState *env, const ARMCPRegInfo *ri,
     raw_write(env, ri, value);
 }
 
+/* n1 emulator: once a golden boot table is armed (env flag set by
+ * the duo machine), every TTBR0_EL1 switch to a table whose L2 row
+ * 0x80 (firmware code/vectors window) is unmapped is redirected to
+ * the golden root.  Closes all per-thread translation-table paths.
+ */
+uint64_t arm_n1_golden_ttbr;
+bool arm_n1_golden_ttbr_armed;
+bool arm_n1_af_bypass;
+
+/*
+ * n1 harness breakpoints (armed by n1.c from N1_BREAK): the patched
+ * BRK is caught here, registers are logged, the original instruction
+ * is restored and re-executed (one-shot per address).
+ */
+#define N1_BRK_MAX 16
+uint64_t arm_n1_brk_addr[N1_BRK_MAX];
+uint32_t arm_n1_brk_orig[N1_BRK_MAX];
+int arm_n1_brk_count;
+bool arm_n1_brk_enable;
+int arm_n1_brk_left[16];
+
 static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
                             uint64_t value)
 {
+    if (arm_n1_golden_ttbr_armed && value != arm_n1_golden_ttbr) {
+        /* Redirect any non-golden TTBR0 to the golden root. */
+        value = arm_n1_golden_ttbr;
+        tlb_flush(env_cpu(env));
+    }
+    /*
+     * n1 emulator harness — per-table self-heal: rkos switches to
+     * per-thread TTBR0 tables whose code rows (8/9/10, the image +
+     * EL1-vector window 0x1000000-0x13fffff) are sometimes invalid
+     * (half-built descriptors), which faults the exception vector
+     * itself into recursive aborts (pad spin at 0x100e3d0).  After
+     * every TTBR0 switch, seed the code rows in the NEW table when
+     * invalid, so the vector is always mapped.
+     */
+    if (arm_n1_af_bypass && (value & 1) == 0 && value > 0x100000) {
+        uint64_t l1 = value & ~0xfULL;
+        uint64_t l1e = 0;
+
+        /* L1[0] via physical read */
+        AddressSpace *as = cpu_get_address_space(env_cpu(env),
+                                                 ARMASIdx_S);
+        if (address_space_read(as, l1, MEMTXATTRS_UNSPECIFIED,
+                               &l1e, 8) == MEMTX_OK &&
+            (l1e & 3) == 3) {
+            uint64_t l2 = l1e & 0xfffffffff000ULL;
+            static const uint64_t canon[3] =
+                { 0x10c9403, 0x10ca403, 0x10cb403 };
+            bool fixed = false;
+            int i;
+
+            for (i = 0; i < 3; i++) {
+                uint64_t row = 0;
+
+                address_space_read(as, l2 + 8 * (8 + i),
+                                   MEMTXATTRS_UNSPECIFIED, &row, 8);
+                if (!(row & 1)) {
+                    address_space_write(as, l2 + 8 * (8 + i),
+                                        MEMTXATTRS_UNSPECIFIED,
+                                        &canon[i], 8);
+                    fixed = true;
+                }
+            }
+            if (fixed) {
+                tlb_flush(env_cpu(env));
+            }
+        }
+    }
     /* If the ASID changes (with a 64-bit write), we must flush the TLB.  */
     if (cpreg_field_type(ri) == MO_64 &&
         extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
@@ -7915,7 +7986,8 @@ void define_one_arm_cp_reg(ARMCPU *cpu, const ARMCPRegInfo *r)
             g_assert_not_reached();
         }
         /* assert our permissions are not too lax (stricter is fine) */
-        assert((r->access & ~mask) == 0);
+        assert((r->type & ARM_CP_ALLOW_LOWER_EL) ||
+               (r->access & ~mask) == 0);
     }
 
     /*
@@ -9255,6 +9327,302 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
     CPUARMState *env = &cpu->env;
     unsigned int new_el = env->exception.target_el;
     vaddr addr = env->cp15.vbar_el[new_el];
+
+    if (arm_n1_brk_enable && cs->exception_index == EXCP_BKPT) {
+        int i;
+
+        for (i = 0; i < arm_n1_brk_count; i++) {
+            if (arm_n1_brk_addr[i] != 0 &&
+                arm_n1_brk_addr[i] == env->pc) {
+                uint32_t orig = arm_n1_brk_orig[i];
+
+                qemu_log_mask(LOG_UNIMP, "N1BRK[%d]: pc=0x%llx"
+                              " elr=0x%llx syn=0x%llx far=0x%llx"
+                              " x8=0x%llx x16=0x%llx x26=0x%llx"
+                              " x0=0x%llx x1=0x%llx x2=0x%llx"
+                              " x3=0x%llx x4=0x%llx x5=0x%llx"
+                              " x19=0x%llx x20=0x%llx x21=0x%llx"
+                              " x22=0x%llx sp=0x%llx lr=0x%llx\n",
+                              i, (unsigned long long)env->pc,
+                              (unsigned long long)env->elr_el[1],
+                              (unsigned long long)env->exception.syndrome,
+                              (unsigned long long)
+                              env->exception.vaddress,
+                              (unsigned long long)env->xregs[8],
+                              (unsigned long long)env->xregs[16],
+                              (unsigned long long)env->xregs[26],
+                              (unsigned long long)env->xregs[0],
+                              (unsigned long long)env->xregs[1],
+                              (unsigned long long)env->xregs[2],
+                              (unsigned long long)env->xregs[3],
+                              (unsigned long long)env->xregs[4],
+                              (unsigned long long)env->xregs[5],
+                              (unsigned long long)env->xregs[19],
+                              (unsigned long long)env->xregs[20],
+                              (unsigned long long)env->xregs[21],
+                              (unsigned long long)env->xregs[22],
+                              (unsigned long long)env->xregs[31],
+                              (unsigned long long)env->xregs[30]);
+                if (env->pc == 0x1055a18) {
+                    uint64_t cellva = env->xregs[21] + 8 * env->xregs[22];
+                    uint64_t back = 0;
+
+                    cpu_physical_memory_read(cellva, &back, 8);
+                    qemu_log_mask(LOG_UNIMP, "N1STORECHK: cell@PA 0x%llx"
+                                  " reads back 0x%llx (leaf was 0x%llx)"
+                                  "\n",
+                                  (unsigned long long)cellva,
+                                  (unsigned long long)back,
+                                  (unsigned long long)env->xregs[8]);
+                }
+                cpu_physical_memory_write(env->pc, &orig, 4);
+                if (arm_n1_brk_left[i] > 0 && --arm_n1_brk_left[i] == 0) {
+                    arm_n1_brk_addr[i] = 0;  /* exhausted */
+                } else {
+                    /* re-arm: re-patch the BRK for the next pass */
+                    uint32_t again = 0xd4200000u | ((0x700u + i) << 5);
+
+                    cpu_physical_memory_write(env->pc, &again, 4);
+                }
+                cs->exception_index = -1;
+                queue_tb_flush(cs);
+                cpu_loop_exit(cs);
+            }
+        }
+    }
+    /* n1 emulator harness: on entry to an exception whose ELR is a
+     * table-shaped pc (L2/L1 row value leaked into a branch target),
+     * the caller's LR (x30) is still live — log the call site. */
+    {
+        static int n1_all_n;
+
+        if (n1_all_n++ < 80) {
+            qemu_log_mask(LOG_UNIMP, "N1EXC: idx=%d el=%d pc=0x%llx"
+                          " elr=0x%llx sp=0x%llx x30=0x%llx ttbr0=0x%llx"
+                          " vbar=0x%llx esr=0x%llx far=0x%llx syn=0x%llx"
+                          " x0=0x%llx x1=0x%llx x2=0x%llx x5=0x%llx"
+                          " x7=0x%llx x10=0x%llx x14=0x%llx x16=0x%llx"
+                          " x20=0x%llx x22=0x%llx\n",
+                          cs->exception_index, (int)arm_current_el(env),
+                          (unsigned long long)env->pc,
+                          (unsigned long long)env->elr_el[1],
+                          (unsigned long long)env->xregs[31],
+                          (unsigned long long)env->xregs[30],
+                          (unsigned long long)env->cp15.ttbr0_el[1],
+                          (unsigned long long)env->cp15.vbar_el[1],
+                          (unsigned long long)env->cp15.esr_el[1],
+                          (unsigned long long)env->cp15.far_el[1],
+                          (unsigned long long)env->exception.syndrome,
+                          (unsigned long long)env->xregs[0],
+                          (unsigned long long)env->xregs[1],
+                          (unsigned long long)env->xregs[2],
+                          (unsigned long long)env->xregs[5],
+                          (unsigned long long)env->xregs[7],
+                          (unsigned long long)env->xregs[10],
+                          (unsigned long long)env->xregs[14],
+                          (unsigned long long)env->xregs[16],
+                          (unsigned long long)env->xregs[20],
+                          (unsigned long long)env->xregs[22]);
+        }
+    }
+    /* n1 harness forensics: arena-map fault at the table-walk ldr */
+    if (env->pc == 0x1055530 || env->pc == 0x108bcf0) {
+        static bool arena_dumped;
+
+        if (!arena_dumped) {
+            uint64_t g[34], l1e[2];
+            int gi, ri;
+
+            arena_dumped = true;
+            cpu_physical_memory_read(0x1162ae0, g, sizeof(g));
+            qemu_log_mask(LOG_UNIMP, "ARENA vmglob @0x1162ae0:\n");
+            for (gi = 0; gi < 34; gi++) {
+                qemu_log_mask(LOG_UNIMP, "ARENA  +%02x(0x%llx)=0x%llx\n",
+                              gi * 8,
+                              (unsigned long long)(0x1162ae0 + 8 * gi),
+                              (unsigned long long)g[gi]);
+            }
+            cpu_physical_memory_read(0x10cbff0, l1e, 16);
+            qemu_log_mask(LOG_UNIMP, "ARENA L1 cells: %llx %llx\n",
+                          (unsigned long long)l1e[0],
+                          (unsigned long long)l1e[1]);
+            qemu_log_mask(LOG_UNIMP, "ARENA boot L2 @0x10cb000 nz rows:\n");
+            for (ri = 0; ri < 512; ri++) {
+                uint64_t row = 0;
+
+                cpu_physical_memory_read(0x10cb000 + 8 * ri, &row, 8);
+                if (row) {
+                    qemu_log_mask(LOG_UNIMP, "ARENA  L2[%x]=%llx\n", ri,
+                                  (unsigned long long)row);
+                }
+            }
+            qemu_log_mask(LOG_UNIMP, "ARENA PT pool @0x10cc000:\n");
+            for (ri = 0; ri < 0x40; ri++) {
+                uint64_t pg[8];
+                int nz = 0;
+
+                cpu_physical_memory_read(0x10cc000 + 0x1000 * ri, pg,
+                                         sizeof(pg));
+                for (gi = 0; gi < 8; gi++) {
+                    if (pg[gi]) {
+                        nz = 1;
+                    }
+                }
+                if (nz) {
+                    qemu_log_mask(LOG_UNIMP, "ARENA  pool[%x]:", ri);
+                    for (gi = 0; gi < 8; gi++) {
+                        qemu_log_mask(LOG_UNIMP, " %llx",
+                                      (unsigned long long)pg[gi]);
+                    }
+                    qemu_log_mask(LOG_UNIMP, "\n");
+                }
+            }
+            qemu_log_mask(LOG_UNIMP, "ARENA pool0 ALL non-zero rows"
+                          " (the 1-2GB L2):\n");
+            {
+                uint64_t row = 0;
+
+                for (ri = 0; ri < 512; ri++) {
+                    cpu_physical_memory_read(0x10cc000 + 8 * ri, &row, 8);
+                    if (row) {
+                        qemu_log_mask(LOG_UNIMP, "ARENA  hiL2[%x]=%llx\n",
+                                      ri, (unsigned long long)row);
+                    }
+                }
+            }
+            qemu_log_mask(LOG_UNIMP, "ARENA shared table RAM"
+                          " @0xe264000 (PA, 8):\n");
+            {
+                uint64_t sh[8];
+
+                cpu_physical_memory_read(0xe264000, sh, sizeof(sh));
+                for (gi = 0; gi < 8; gi++) {
+                    qemu_log_mask(LOG_UNIMP, "ARENA  sh[%d]=%llx\n", gi,
+                                  (unsigned long long)sh[gi]);
+                }
+            }
+            if (env->pc == 0x108bcf0) {
+                uint64_t leaf = 0, rows[16];
+
+                cpu_physical_memory_read(0x10c9000 + 8 * 0xcc, &leaf, 8);
+                qemu_log_mask(LOG_UNIMP, "ARENA L3@10c9000[cc]=%llx\n",
+                              (unsigned long long)leaf);
+                cpu_physical_memory_read(0x10cc320, rows, sizeof(rows));
+                qemu_log_mask(LOG_UNIMP, "ARENA PA 10cc320..360:");
+                for (gi = 0; gi < 8; gi++) {
+                    qemu_log_mask(LOG_UNIMP, " %llx",
+                                  (unsigned long long)rows[gi]);
+                }
+                qemu_log_mask(LOG_UNIMP, "\nARENA hiL2 rows 100-107:");
+                for (ri = 0; ri < 8; ri++) {
+                    qemu_log_mask(LOG_UNIMP, " %llx",
+                                  (unsigned long long)rows[ri]);
+                }
+                qemu_log_mask(LOG_UNIMP, "\n");
+            }
+            {
+                uint64_t stk[8], sh = 0;
+
+                if (env->xregs[19] > 0x1000 &&
+                    env->xregs[19] < 0x2100000) {
+                    cpu_physical_memory_read(env->xregs[19], &sh, 8);
+                }
+                cpu_physical_memory_read(env->xregs[31] & ~7ULL, stk,
+                                         sizeof(stk));
+                qemu_log_mask(LOG_UNIMP, "ARENA x19@%llx sh=%llx"
+                              " stk %llx %llx %llx %llx %llx %llx %llx"
+                              " %llx\n",
+                              (unsigned long long)env->xregs[19],
+                              (unsigned long long)sh,
+                              (unsigned long long)stk[0],
+                              (unsigned long long)stk[1],
+                              (unsigned long long)stk[2],
+                              (unsigned long long)stk[3],
+                              (unsigned long long)stk[4],
+                              (unsigned long long)stk[5],
+                              (unsigned long long)stk[6],
+                              (unsigned long long)stk[7]);
+            }
+        }
+    }
+    if (cs->exception_index == EXCP_SWI) {
+        static int n1_svc_n;
+
+        if (n1_svc_n++ < 24) {
+            qemu_log_mask(LOG_UNIMP, "N1SVC: elr=0x%llx x0=0x%llx"
+                          " x1=0x%llx x2=0x%llx x3=0x%llx x4=0x%llx"
+                          " x5=0x%llx x19=0x%llx x20=0x%llx sp=0x%llx"
+                          "\n",
+                          (unsigned long long)env->elr_el[1],
+                          (unsigned long long)env->xregs[0],
+                          (unsigned long long)env->xregs[1],
+                          (unsigned long long)env->xregs[2],
+                          (unsigned long long)env->xregs[3],
+                          (unsigned long long)env->xregs[4],
+                          (unsigned long long)env->xregs[5],
+                          (unsigned long long)env->xregs[19],
+                          (unsigned long long)env->xregs[20],
+                          (unsigned long long)env->xregs[31]);
+        }
+    }
+    /*
+     * n1 emulator harness: early-boot probe data-aborts (the boot
+     * block's hardware-detection loads) are skipped — the stub
+     * vector parks everything and the probes retry forever.
+     */
+    if (arm_n1_af_bypass && cs->exception_index == EXCP_UDEF &&
+        env->pc < 0x100) {
+        /* boot's null-call probe: return to the caller */
+        env->pc = env->xregs[30] & ~3ULL;
+        cs->exception_index = -1;
+        return;
+    }
+    /*
+     * n1 harness: writes into the CCPU device-window space hit
+     * firmware leaves mapped read-only (the real window is plain
+     * device MMIO); drop the instruction — the catch-all would drop
+     * the physical write anyway.
+     */
+    if (arm_n1_af_bypass && cs->exception_index == EXCP_DATA_ABORT &&
+        (env->exception.syndrome & 0x3f) == 0x0f &&
+        ((env->exception.vaddress >= 0x4c000000 &&
+          env->exception.vaddress < 0x4de00000) ||
+         (env->exception.vaddress >= 0x4e000000 &&
+          env->exception.vaddress < 0x50000000))) {
+        env->pc += 4;
+        cs->exception_index = -1;
+        return;
+    }
+    if (arm_n1_af_bypass && env->pc >= 0x1000400 &&
+        env->pc < 0x1000c00 &&
+        env->exception.syndrome == 0x02000000) {
+        static int n1_skip;
+
+        env->pc += 4;
+        cs->exception_index = -1;
+        if (n1_skip++ < 12) {
+            qemu_log_mask(LOG_UNIMP, "N1SKIP: boot-abort -> 0x%llx\n",
+                          (unsigned long long)env->pc);
+        }
+        return;
+    }
+    if (cs->exception_index == EXCP_PREFETCH_ABORT &&
+        (env->elr_el[1] & 0xfff) == 0x403 &&
+        env->elr_el[1] >= 0x10c9000 &&
+        env->elr_el[1] <= 0x10ccfff) {
+        static int n;
+
+        if (n++ < 20) {
+            qemu_log_mask(LOG_UNIMP, "N1ENTRY: elr=0x%llx x30=0x%llx"
+                          " sp=0x%llx x8=0x%llx x4=0x%llx x21=0x%llx\n",
+                          (unsigned long long)env->elr_el[1],
+                          (unsigned long long)env->xregs[30],
+                          (unsigned long long)env->xregs[31],
+                          (unsigned long long)env->xregs[8],
+                          (unsigned long long)env->xregs[4],
+                          (unsigned long long)env->xregs[21]);
+        }
+    }
     uint64_t new_mode = aarch64_pstate_mode(new_el, true);
     uint64_t old_mode;
     unsigned int cur_el = arm_current_el(env);

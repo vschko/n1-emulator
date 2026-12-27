@@ -1,6 +1,8 @@
 /*
  * ARM virtual CPU header
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  *  Copyright (c) 2003 Fabrice Bellard
  *
  * This library is free software; you can redistribute it and/or
@@ -608,6 +610,24 @@ typedef struct CPUArchState {
         uint64_t mecid_rl_a_el3;
         uint64_t vmecid_p_el2;
         uint64_t vmecid_a_el2;
+
+        /*
+         * Apple implementation-defined CPU registers probed by the N1
+         * (Centauri) CCPU RTKit firmware.  These live in CPUARMState so
+         * ordinary cpreg reset and read/write handling preserves the
+         * firmware's RMW updates.
+         */
+        struct {
+            uint64_t hid8_el1;
+            uint64_t hid10_el1;
+            uint64_t hid21_el1;
+            uint64_t ehid3_el1;
+            uint64_t ehid4_el1;
+            uint64_t ehid10_el1;
+            uint64_t ehid20_el1;
+            uint64_t pre_llcflush_tmr;
+            uint64_t s3_7_c15_c4_6;
+        } apple_n1;
     } cp15;
 
     struct {

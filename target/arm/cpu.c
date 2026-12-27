@@ -1,6 +1,8 @@
 /*
  * QEMU ARM CPU
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2012 SUSE LINUX Products GmbH
  *
  * This program is free software; you can redistribute it and/or
@@ -764,6 +766,20 @@ static void arm_cpu_set_irq(void *opaque, int irq, int level)
         if (level) {
             cpu_interrupt(cs, mask[irq]);
         } else {
+            /* r10 (R2), default OFF (N1_NVIC_TRACE=1): every drop of
+             * the IRQ line — it clears CPU_INTERRUPT_HARD and, without
+             * a fresh edge, the pended exception is never re-checked. */
+            {
+                static int nvtrace = -1;
+
+                if (nvtrace < 0) {
+                    nvtrace = getenv("N1_NVIC_TRACE") != NULL;
+                }
+                if (nvtrace && irq == ARM_CPU_IRQ) {
+                    qemu_log_mask(LOG_UNIMP, "n1-cpu: IRQ line -> 0"
+                                  " (flag cleared)\n");
+                }
+            }
             cpu_reset_interrupt(cs, mask[irq]);
         }
         break;

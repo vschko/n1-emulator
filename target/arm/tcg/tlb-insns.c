@@ -1,6 +1,8 @@
 /*
  * Helpers for TLBI insns
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -431,6 +433,28 @@ static void tlbi_aa64_vae3_write(CPUARMState *env, const ARMCPRegInfo *ri,
     tlb_flush_page_by_mmuidx(cs, pageaddr, vae3_tlbmask());
 }
 
+/*
+ * v1.0-aw n1 harness: per-leaf broadcast invalidates (vae1is /
+ * vaale1is, and the non-is vae1 forms) become local (self-cpu) page
+ * flushes.  The rkos mapper invalidates after every leaf PTE it
+ * plants; each _all_cpus_synced flush costs a cross-cpu rendezvous
+ * under RR TCG and dominates the device-window map phase.  Device
+ * windows are freshly-mapped VAs (no cached translation can exist
+ * on the other cpu: QEMU never caches faults), so the local flush
+ * keeps guest semantics for this workload.  On by default;
+ * N1_TLBI_LOCAL=0 restores the broadcast sync path.
+ */
+static bool n1_tlbi_local = true;
+
+static void n1_tlbi_local_init(void)
+{
+    const char *v = getenv("N1_TLBI_LOCAL");
+
+    if (v && !atoi(v)) {
+        n1_tlbi_local = false;
+    }
+}
+
 static void tlbi_aa64_vae1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                    uint64_t value)
 {
@@ -439,7 +463,20 @@ static void tlbi_aa64_vae1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
     uint64_t pageaddr = sextract64(value << 12, 0, 56);
     int bits = vae1_tlbbits(env, pageaddr);
 
-    tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, pageaddr, mask, bits);
+    {
+        static bool checked;
+
+        if (!checked) {
+            checked = true;
+            n1_tlbi_local_init();
+        }
+    }
+    if (n1_tlbi_local) {
+        tlb_flush_page_bits_by_mmuidx(cs, pageaddr, mask, bits);
+    } else {
+        tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, pageaddr, mask,
+                                                      bits);
+    }
 }
 
 static void tlbi_aa64_vae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
@@ -456,7 +493,17 @@ static void tlbi_aa64_vae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
     uint64_t pageaddr = sextract64(value << 12, 0, 56);
     int bits = vae1_tlbbits(env, pageaddr);
 
-    if (tlb_force_broadcast(env)) {
+    {
+        static bool checked;
+
+        if (!checked) {
+            checked = true;
+            n1_tlbi_local_init();
+        }
+    }
+    if (n1_tlbi_local) {
+        tlb_flush_page_bits_by_mmuidx(cs, pageaddr, mask, bits);
+    } else if (tlb_force_broadcast(env)) {
         tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, pageaddr, mask, bits);
     } else {
         tlb_flush_page_bits_by_mmuidx(cs, pageaddr, mask, bits);

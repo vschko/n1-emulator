@@ -1,3 +1,15 @@
+# Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+config N1
+    bool
+    default y
+    depends on TCG && AARCH64
+
+config N1_WIFI
+    bool
+    default y
+    depends on TCG && ARM
+    select ARM_V7M
+
 config ARM_VIRT
     bool
     default y

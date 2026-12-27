@@ -1,6 +1,8 @@
 /*
  * QEMU AArch64 CPU
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2013 Linaro Ltd
  *
  * This program is free software; you can redistribute it and/or
@@ -854,10 +856,26 @@ static void aarch64_max_initfn(Object *obj)
     }
 }
 
+static void aarch64_n1_initfn(Object *obj)
+{
+    if (tcg_enabled() || qtest_enabled()) {
+        aarch64_a57_initfn(obj);
+    }
+
+    if (tcg_enabled()) {
+        aarch64_max_tcg_initfn(obj);
+    }
+
+    if (tcg_enabled() || qtest_enabled()) {
+        aarch64_n1_tcg_initfn(obj);
+    }
+}
+
 static const ARMCPUInfo aarch64_cpus[] = {
     { .name = "cortex-a57",         .initfn = aarch64_a57_initfn },
     { .name = "cortex-a53",         .initfn = aarch64_a53_initfn },
     { .name = "max",                .initfn = aarch64_max_initfn },
+    { .name = "n1",                 .initfn = aarch64_n1_initfn },
 #if defined(CONFIG_KVM) || defined(CONFIG_HVF) || defined(CONFIG_WHPX)
     { .name = "host",               .initfn = aarch64_host_initfn },
 #endif

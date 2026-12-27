@@ -1,6 +1,8 @@
 /*
  * ARM v8.3-PAuth Operations
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2019 Linaro, Ltd.
  *
  * This library is free software; you can redistribute it and/or
@@ -18,6 +20,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/log.h"
 #include "cpu.h"
 #include "helper.h"
 #include "internals.h"
@@ -423,6 +426,28 @@ static uint64_t pauth_auth(CPUARMState *env, uint64_t ptr, uint64_t modifier,
 
     cmp_mask = MAKE_64BIT_MASK(bot_bit, top_bit - bot_bit);
     cmp_mask &= ~MAKE_64BIT_MASK(55, 1);
+
+    /* n1 emulator harness: never fail authentication (threads
+     * dispatch through scheduler-planted unsigned addresses). */
+    {
+        extern bool arm_n1_af_bypass;
+
+        if (arm_n1_af_bypass) {
+            if ((ptr & 0xfff) == 0x403 && ptr >= 0x10c9000 &&
+                ptr <= 0x10ccfff) {
+                static int n;
+
+                if (n++ < 20) {
+                    qemu_log_mask(LOG_UNIMP, "N1PAC: table-ptr 0x%llx"
+                                  " call-site ra=0x%llx modifier=0x%llx"
+                                  "\n", (unsigned long long)ptr,
+                                  (unsigned long long)ra,
+                                  (unsigned long long)modifier);
+                }
+            }
+            pac = ptr & cmp_mask;   /* force compare-equal */
+        }
+    }
 
     if (pauth_feature >= PauthFeat_2) {
         ARMPauthFeature fault_feature =

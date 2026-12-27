@@ -1,6 +1,8 @@
 /*
  * ARM Nested Vectored Interrupt Controller
  *
+ * Copyright (c) 2026 Vladislav Shevchenko (N1 modifications)
+ *
  * Copyright (c) 2006-2007 CodeSourcery.
  * Written by Paul Brook
  *
@@ -510,6 +512,22 @@ static void nvic_irq_update(NVICState *s)
      */
     lvl = (pend_prio < s->exception_prio);
     trace_nvic_irq_update(s->vectpending, pend_prio, s->exception_prio, lvl);
+    {
+        /* r10 (R2), default OFF (N1_NVIC_TRACE=1): the raise chain —
+         * vectpending/prio and the resulting output line level. */
+        static int nvtrace = -1;
+        static unsigned nvcount;
+
+        if (nvtrace < 0) {
+            nvtrace = getenv("N1_NVIC_TRACE") != NULL;
+        }
+        if (nvtrace && (nvcount++ < 40u || (nvcount % 1000u) == 0u)) {
+            qemu_log_mask(LOG_UNIMP, "n1-nvic: irq_update #%u vp=%d"
+                          " pendprio=%d execprio=%d lvl=%d\n", nvcount,
+                          s->vectpending, pend_prio, s->exception_prio,
+                          lvl);
+        }
+    }
     qemu_set_irq(s->excpout, lvl);
 }
 
@@ -687,6 +705,35 @@ static void do_armv7m_nvic_set_pending(void *opaque, int irq, bool secure,
 void armv7m_nvic_set_pending(NVICState *s, int irq, bool secure)
 {
     do_armv7m_nvic_set_pending(s, irq, secure, false);
+}
+
+/* r10 (R2) diagnostic: the NVIC's true state around one exception —
+ * enable/pending/active/priority plus the recomputed vectpending /
+ * execution priority and the CPU mask registers.  An external-pend
+ * stall shows here as pending=1 enabled=1 while nvic_irq_update's
+ * lvl stays 0 (execprio <= pendprio).  The ISER/ISPR SCS reads
+ * through address_space_read are NOT reliable for this (the
+ * security-view aliasing returns garbage), so device models use this
+ * probe instead.  READ-only. */
+void armv7m_nvic_probe_exc(NVICState *s, unsigned irq, const char *when)
+{
+    VecInfo *vec;
+    int pend_prio;
+
+    if (irq == 0 || irq >= s->num_irq) {
+        return;
+    }
+    vec = &s->vectors[irq];
+    pend_prio = nvic_pending_prio(s);
+    qemu_log_mask(LOG_UNIMP, "n1-nvic: probe (%s): exc=%u enabled=%u"
+                  " pending=%u active=%u prio=%d | vectpending=%u"
+                  " pendprio=%d execprio=%d | primask=%u basepri=%u"
+                  " faultmask=%u\n", when, irq, vec->enabled, vec->pending,
+                  vec->active, vec->prio, s->vectpending, pend_prio,
+                  s->exception_prio,
+                  s->cpu->env.v7m.primask[M_REG_NS],
+                  s->cpu->env.v7m.basepri[M_REG_NS],
+                  s->cpu->env.v7m.faultmask[M_REG_NS]);
 }
 
 void armv7m_nvic_set_pending_derived(NVICState *s, int irq, bool secure)
